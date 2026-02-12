@@ -1,1 +1,1 @@
-# chat-manufacturing-simulator
+# Chat-manufacturing-simulator
