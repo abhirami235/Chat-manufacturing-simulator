@@ -1,0 +1,651 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Manufacturing Chat Simulator</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;700&family=IBM+Plex+Mono:wght@400;600&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --bg: #f5f3eb;
+        --panel: #fffdf7;
+        --ink: #1e1b16;
+        --muted: #5d574f;
+        --accent: #0b5f45;
+        --accent-soft: #d9f5e9;
+        --danger: #8f2d2d;
+        --line-a: #0b5f45;
+        --line-b: #a34f12;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        font-family: "Archivo", sans-serif;
+        color: var(--ink);
+        background:
+          radial-gradient(circle at 12% 20%, #fef7d8 0%, transparent 34%),
+          radial-gradient(circle at 90% 15%, #d8efe4 0%, transparent 32%),
+          var(--bg);
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+      }
+
+      .app {
+        width: min(100%, 1120px);
+        height: min(92vh, 900px);
+        background: var(--panel);
+        border: 1px solid #d8d0c3;
+        border-radius: 16px;
+        display: grid;
+        grid-template-rows: auto 1fr auto;
+        overflow: hidden;
+        box-shadow: 0 14px 40px rgba(47, 40, 28, 0.13);
+      }
+
+      .header {
+        padding: 18px 20px;
+        border-bottom: 1px solid #ece3d8;
+      }
+
+      .title {
+        margin: 0;
+        font-size: clamp(1.1rem, 2.3vw, 1.45rem);
+        font-weight: 700;
+        letter-spacing: 0.03em;
+        text-transform: uppercase;
+      }
+
+      .subtitle {
+        margin: 8px 0 0;
+        font-size: 0.95rem;
+        color: var(--muted);
+      }
+
+      .chat {
+        overflow: auto;
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .bubble {
+        max-width: 96%;
+        line-height: 1.4;
+        border-radius: 12px;
+        padding: 11px 13px;
+        white-space: pre-wrap;
+        animation: rise 220ms ease-out;
+      }
+
+      .bubble.user {
+        align-self: flex-end;
+        max-width: 88%;
+        background: var(--accent);
+        color: #fff;
+      }
+
+      .bubble.bot {
+        align-self: flex-start;
+        background: #efebe0;
+      }
+
+      .viz-stack {
+        margin-top: 10px;
+        display: grid;
+        gap: 10px;
+      }
+
+      .viz-panel {
+        background: #fbf7ec;
+        border: 1px solid #d9cfba;
+        border-radius: 10px;
+        padding: 10px;
+      }
+
+      .viz-title {
+        font-size: 0.9rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+        margin-bottom: 8px;
+      }
+
+      .kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(120px, 1fr));
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+
+      .kpi {
+        background: #fff;
+        border: 1px solid #e1d6bf;
+        border-radius: 8px;
+        padding: 8px;
+      }
+
+      .kpi-label {
+        font-size: 0.73rem;
+        color: var(--muted);
+      }
+
+      .kpi-value {
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 0.88rem;
+        margin-top: 4px;
+      }
+
+      .chart-wrap {
+        background: #fff;
+        border: 1px solid #e1d6bf;
+        border-radius: 8px;
+        padding: 8px;
+        margin-bottom: 8px;
+      }
+
+      .chart-title {
+        font-size: 0.8rem;
+        color: var(--muted);
+        margin-bottom: 4px;
+      }
+
+      .chart-svg {
+        width: 100%;
+        height: auto;
+        display: block;
+      }
+
+      .stage-bars {
+        display: grid;
+        gap: 6px;
+      }
+
+      .stage-row {
+        display: grid;
+        grid-template-columns: 150px 1fr 48px;
+        gap: 8px;
+        align-items: center;
+        font-size: 0.76rem;
+      }
+
+      .stage-row .name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .bar-track {
+        height: 8px;
+        background: #ece4d2;
+        border-radius: 999px;
+        overflow: hidden;
+      }
+
+      .bar-fill {
+        height: 100%;
+        background: linear-gradient(90deg, #2f7c61, #0b5f45);
+      }
+
+      .improve-changes {
+        background: #eef7f2;
+        border: 1px solid #bcd9cc;
+        border-radius: 8px;
+        padding: 8px;
+        font-size: 0.78rem;
+      }
+
+      .compare-strip {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(100px, 1fr));
+        gap: 8px;
+        margin-bottom: 8px;
+      }
+
+      .compare-card {
+        background: #fff;
+        border: 1px solid #e1d6bf;
+        border-radius: 8px;
+        padding: 8px;
+        font-size: 0.78rem;
+      }
+
+      .delta-up {
+        color: #0a6d49;
+      }
+
+      .delta-down {
+        color: #9b3129;
+      }
+
+      .input-wrap {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 12px;
+        padding: 14px;
+        border-top: 1px solid #ece3d8;
+        background: #fcf9f2;
+      }
+
+      textarea {
+        width: 100%;
+        resize: none;
+        min-height: 56px;
+        max-height: 140px;
+        border-radius: 10px;
+        border: 1px solid #d8d0c3;
+        background: #fff;
+        color: var(--ink);
+        padding: 10px 12px;
+        font-family: "Archivo", sans-serif;
+        font-size: 0.95rem;
+      }
+
+      button {
+        border: 0;
+        background: var(--ink);
+        color: #fff;
+        border-radius: 10px;
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 0.9rem;
+        padding: 0 16px;
+        min-height: 56px;
+        cursor: pointer;
+      }
+
+      button:disabled {
+        opacity: 0.65;
+        cursor: not-allowed;
+      }
+
+      @keyframes rise {
+        from {
+          opacity: 0;
+          transform: translateY(4px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+
+      @media (max-width: 900px) {
+        .kpi-grid {
+          grid-template-columns: repeat(2, minmax(120px, 1fr));
+        }
+
+        .stage-row {
+          grid-template-columns: 110px 1fr 40px;
+        }
+      }
+
+      @media (max-width: 760px) {
+        body {
+          padding: 8px;
+        }
+
+        .app {
+          width: 100%;
+          height: 95vh;
+          border-radius: 12px;
+        }
+
+        .bubble {
+          max-width: 100%;
+        }
+
+        .input-wrap {
+          grid-template-columns: 1fr;
+        }
+
+        button {
+          width: 100%;
+        }
+
+        .compare-strip {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="app">
+      <header class="header">
+        <h1 class="title">Manufacturing Chat Simulator</h1>
+        <p class="subtitle">
+          Describe your process in simple words. You will get visual simulation output and an optional improved-process simulation.
+        </p>
+      </header>
+
+      <section id="chat" class="chat"></section>
+
+      <form id="composer" class="input-wrap">
+        <textarea
+          id="message"
+          placeholder="Example: Cutting 2 min -> Welding 4 min with 2 operators -> Paint 3 min. New part every 1.2 min. Simulate 8 hours."
+        ></textarea>
+        <button id="send" type="submit">SEND</button>
+      </form>
+    </main>
+
+    <script>
+      const chatEl = document.getElementById("chat");
+      const formEl = document.getElementById("composer");
+      const messageEl = document.getElementById("message");
+      const sendBtn = document.getElementById("send");
+
+      const sessionId = localStorage.getItem("sim_chat_session") || crypto.randomUUID();
+      localStorage.setItem("sim_chat_session", sessionId);
+
+      const fmt = (v, d = 1) => Number(v || 0).toFixed(d);
+
+      const pathFromPoints = (points, width, height, xMin, xMax, yMin, yMax) => {
+        if (!points.length) return "";
+        const px = (x) => ((x - xMin) / Math.max(1e-9, xMax - xMin)) * width;
+        const py = (y) => height - ((y - yMin) / Math.max(1e-9, yMax - yMin)) * height;
+
+        return points
+          .map((p, idx) => `${idx === 0 ? "M" : "L"}${px(p.x).toFixed(2)} ${py(p.y).toFixed(2)}`)
+          .join(" ");
+      };
+
+      const createLineChart = (seriesPoints, key, title, stroke) => {
+        const wrap = document.createElement("div");
+        wrap.className = "chart-wrap";
+
+        const heading = document.createElement("div");
+        heading.className = "chart-title";
+        heading.textContent = title;
+        wrap.appendChild(heading);
+
+        if (!seriesPoints || !seriesPoints.length) {
+          const empty = document.createElement("div");
+          empty.textContent = "No chart data";
+          empty.style.fontSize = "0.78rem";
+          empty.style.color = "#7a7368";
+          wrap.appendChild(empty);
+          return wrap;
+        }
+
+        const width = 520;
+        const height = 140;
+        const padX = 30;
+        const padY = 12;
+        const innerW = width - padX * 2;
+        const innerH = height - padY * 2;
+
+        const mapped = seriesPoints.map((p) => ({ x: Number(p.minute), y: Number(p[key]) }));
+        const xMin = mapped[0].x;
+        const xMax = mapped[mapped.length - 1].x;
+        const yMin = 0;
+        const yMax = Math.max(1, ...mapped.map((p) => p.y)) * 1.05;
+
+        const path = pathFromPoints(mapped, innerW, innerH, xMin, xMax, yMin, yMax);
+
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+        svg.setAttribute("class", "chart-svg");
+
+        const bg = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        bg.setAttribute("x", "0");
+        bg.setAttribute("y", "0");
+        bg.setAttribute("width", String(width));
+        bg.setAttribute("height", String(height));
+        bg.setAttribute("fill", "#fff");
+        svg.appendChild(bg);
+
+        const axis = document.createElementNS("http://www.w3.org/2000/svg", "line");
+        axis.setAttribute("x1", String(padX));
+        axis.setAttribute("x2", String(padX));
+        axis.setAttribute("y1", String(padY));
+        axis.setAttribute("y2", String(height - padY));
+        axis.setAttribute("stroke", "#d8cfbe");
+        axis.setAttribute("stroke-width", "1");
+        svg.appendChild(axis);
+
+        const axisX = document.createElementNS("http://www.w3.org/2000/svg", "line");
+        axisX.setAttribute("x1", String(padX));
+        axisX.setAttribute("x2", String(width - padX));
+        axisX.setAttribute("y1", String(height - padY));
+        axisX.setAttribute("y2", String(height - padY));
+        axisX.setAttribute("stroke", "#d8cfbe");
+        axisX.setAttribute("stroke-width", "1");
+        svg.appendChild(axisX);
+
+        const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        line.setAttribute("d", path);
+        line.setAttribute("fill", "none");
+        line.setAttribute("stroke", stroke);
+        line.setAttribute("stroke-width", "2.5");
+        line.setAttribute("stroke-linecap", "round");
+        line.setAttribute("transform", `translate(${padX}, ${padY})`);
+        svg.appendChild(line);
+
+        const leftLabel = document.createElementNS("http://www.w3.org/2000/svg", "text");
+        leftLabel.setAttribute("x", String(padX));
+        leftLabel.setAttribute("y", String(height - 2));
+        leftLabel.setAttribute("font-size", "9");
+        leftLabel.setAttribute("fill", "#7b7467");
+        leftLabel.textContent = "0h";
+        svg.appendChild(leftLabel);
+
+        const rightLabel = document.createElementNS("http://www.w3.org/2000/svg", "text");
+        rightLabel.setAttribute("x", String(width - padX - 34));
+        rightLabel.setAttribute("y", String(height - 2));
+        rightLabel.setAttribute("font-size", "9");
+        rightLabel.setAttribute("fill", "#7b7467");
+        rightLabel.textContent = `${fmt(xMax / 60, 1)}h`;
+        svg.appendChild(rightLabel);
+
+        wrap.appendChild(svg);
+        return wrap;
+      };
+
+      const createStageBars = (stationMetrics) => {
+        const container = document.createElement("div");
+        container.className = "stage-bars";
+
+        stationMetrics.forEach((m) => {
+          const row = document.createElement("div");
+          row.className = "stage-row";
+
+          const name = document.createElement("div");
+          name.className = "name";
+          name.textContent = m.name;
+
+          const track = document.createElement("div");
+          track.className = "bar-track";
+
+          const fill = document.createElement("div");
+          fill.className = "bar-fill";
+          fill.style.width = `${Math.max(0, Math.min(100, m.utilization * 100)).toFixed(1)}%`;
+          track.appendChild(fill);
+
+          const pct = document.createElement("div");
+          pct.textContent = `${(m.utilization * 100).toFixed(0)}%`;
+
+          row.appendChild(name);
+          row.appendChild(track);
+          row.appendChild(pct);
+          container.appendChild(row);
+        });
+
+        return container;
+      };
+
+      const createSimulationPanel = (sim, title) => {
+        const panel = document.createElement("div");
+        panel.className = "viz-panel";
+
+        const panelTitle = document.createElement("div");
+        panelTitle.className = "viz-title";
+        panelTitle.textContent = title;
+        panel.appendChild(panelTitle);
+
+        const kpis = document.createElement("div");
+        kpis.className = "kpi-grid";
+
+        const items = [
+          ["Finished Units", fmt(sim.throughput_mean)],
+          ["Cycle Time", `${fmt(sim.avg_cycle_time_min)} min`],
+          ["End WIP", fmt(sim.wip_at_horizon)],
+          ["Bottleneck", sim.bottleneck_station || "-"]
+        ];
+
+        items.forEach(([label, value]) => {
+          const box = document.createElement("div");
+          box.className = "kpi";
+
+          const l = document.createElement("div");
+          l.className = "kpi-label";
+          l.textContent = label;
+
+          const v = document.createElement("div");
+          v.className = "kpi-value";
+          v.textContent = value;
+
+          box.appendChild(l);
+          box.appendChild(v);
+          kpis.appendChild(box);
+        });
+
+        panel.appendChild(kpis);
+
+        const points = (sim.time_series && sim.time_series.points) || [];
+        panel.appendChild(createLineChart(points, "throughput", "Throughput Over Time", "var(--line-a)"));
+        panel.appendChild(createLineChart(points, "wip", "WIP Over Time", "var(--line-b)"));
+
+        const stageTitle = document.createElement("div");
+        stageTitle.className = "chart-title";
+        stageTitle.textContent = "Stage Utilization";
+        panel.appendChild(stageTitle);
+
+        panel.appendChild(createStageBars(sim.station_metrics || []));
+
+        return panel;
+      };
+
+      const createComparisonStrip = (baseline, improved) => {
+        const strip = document.createElement("div");
+        strip.className = "compare-strip";
+
+        const throughputDelta = improved.throughput_mean - baseline.throughput_mean;
+        const cycleDelta = improved.avg_cycle_time_min - baseline.avg_cycle_time_min;
+        const wipDelta = improved.wip_at_horizon - baseline.wip_at_horizon;
+
+        const cards = [
+          ["Throughput Change", `${throughputDelta >= 0 ? "+" : ""}${fmt(throughputDelta)}`],
+          ["Cycle Time Change", `${cycleDelta >= 0 ? "+" : ""}${fmt(cycleDelta)} min`],
+          ["WIP Change", `${wipDelta >= 0 ? "+" : ""}${fmt(wipDelta)}`],
+        ];
+
+        cards.forEach(([label, value]) => {
+          const card = document.createElement("div");
+          card.className = "compare-card";
+
+          const l = document.createElement("div");
+          l.style.color = "#6b655a";
+          l.textContent = label;
+
+          const v = document.createElement("div");
+          v.style.marginTop = "4px";
+          v.style.fontFamily = "IBM Plex Mono, monospace";
+          v.className = value.includes("+") ? "delta-up" : "delta-down";
+          v.textContent = value;
+
+          card.appendChild(l);
+          card.appendChild(v);
+          strip.appendChild(card);
+        });
+
+        return strip;
+      };
+
+      const createChangesBox = (changes) => {
+        if (!changes || !changes.length) return null;
+        const box = document.createElement("div");
+        box.className = "improve-changes";
+        box.textContent = ["Improvement changes applied:", ...changes.map((c) => `- ${c}`)].join("\n");
+        return box;
+      };
+
+      const addBubble = (text, role, payload = null) => {
+        const div = document.createElement("div");
+        div.className = `bubble ${role}`;
+        div.textContent = text;
+
+        if (role === "bot" && payload && payload.simulation) {
+          const stack = document.createElement("div");
+          stack.className = "viz-stack";
+
+          stack.appendChild(createSimulationPanel(payload.simulation, payload.improved_simulation ? "Baseline Simulation" : "Simulation Output"));
+
+          if (payload.improved_simulation) {
+            stack.appendChild(createComparisonStrip(payload.simulation, payload.improved_simulation));
+            const changes = createChangesBox(payload.improvement_changes || []);
+            if (changes) stack.appendChild(changes);
+            stack.appendChild(createSimulationPanel(payload.improved_simulation, "Improved Process Simulation"));
+          }
+
+          div.appendChild(stack);
+        }
+
+        chatEl.appendChild(div);
+        chatEl.scrollTop = chatEl.scrollHeight;
+      };
+
+      addBubble(
+        "Describe your process in simple words. I will run a visual simulation first, then ask if you want an improved-process simulation.",
+        "bot"
+      );
+
+      formEl.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const message = messageEl.value.trim();
+        if (!message) return;
+
+        addBubble(message, "user");
+        messageEl.value = "";
+        sendBtn.disabled = true;
+
+        try {
+          const response = await fetch("/api/chat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              session_id: sessionId,
+              message,
+            }),
+          });
+
+          if (!response.ok) {
+            throw new Error(`Request failed with ${response.status}`);
+          }
+
+          const data = await response.json();
+          addBubble(data.reply, "bot", {
+            simulation: data.simulation,
+            improved_simulation: data.improved_simulation,
+            improvement_changes: data.improvement_changes,
+          });
+        } catch (err) {
+          addBubble(`Error: ${err.message}`, "bot");
+        } finally {
+          sendBtn.disabled = false;
+          messageEl.focus();
+        }
+      });
+    </script>
+  </body>
+</html>
