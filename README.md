@@ -11,6 +11,7 @@ A chat-first manufacturing simulation app. Instead of manual drag-and-drop model
 - Natural-language process parsing (`Cutting 2 min -> Welding 4 min with 2 operators ...`)
 - Follow-up question loop for missing data
 - Graceful fallback for non-technical users: if they reply `not sure`, the app estimates missing values and still runs simulation
+- Process diagram output showing stage flow, cycle times, machines, and bottleneck highlight
 - Visual simulation output: throughput and WIP trend charts plus stage utilization bars
 - After baseline simulation, bot asks `yes/no` to run an improved-process simulation comparison
 - Real-world scenario benchmark layer (high-volume, job-shop, batch-thermal, general discrete)

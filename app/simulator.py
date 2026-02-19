@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import heapq
 import random
+import re
 import statistics
 from collections import deque
 from dataclasses import dataclass
@@ -105,6 +106,106 @@ def _sample_interarrival(mean_min: float, rng: random.Random) -> float:
     return max(0.001, rng.expovariate(1.0 / mean_min))
 
 
+def _normalize_station_key(name: str) -> str:
+    return re.sub(r"\s+", " ", (name or "").strip().lower())
+
+
+def _station_tokens(name: str) -> set[str]:
+    tokens = set(re.findall(r"[a-z0-9]+", _normalize_station_key(name)))
+    return {t for t in tokens if t not in {"and", "the", "step", "station", "process", "line"}}
+
+
+def _resolve_station_index(station_names: List[str], target: str) -> Optional[int]:
+    target_key = _normalize_station_key(target)
+    if not target_key:
+        return None
+
+    for idx, name in enumerate(station_names):
+        if _normalize_station_key(name) == target_key:
+            return idx
+
+    for idx, name in enumerate(station_names):
+        name_key = _normalize_station_key(name)
+        if target_key in name_key or name_key in target_key:
+            return idx
+
+    target_tokens = _station_tokens(target_key)
+    if target_tokens:
+        best_idx = None
+        best_score = 0.0
+        for idx, name in enumerate(station_names):
+            tokens = _station_tokens(name)
+            if not tokens:
+                continue
+            overlap = len(target_tokens & tokens)
+            if overlap == 0:
+                continue
+            score = overlap / max(1, len(target_tokens))
+            if score > best_score:
+                best_score = score
+                best_idx = idx
+        if best_idx is not None and best_score >= 0.5:
+            return best_idx
+
+    return None
+
+
+def build_process_graph(process: ProcessSpec) -> Dict[str, object]:
+    station_names = [s.name for s in process.stations]
+    main_edges: List[Tuple[str, str]] = []
+    rework_edges: List[Tuple[str, str]] = []
+    scrap_edges: List[Tuple[str, str]] = []
+
+    for idx in range(len(station_names) - 1):
+        main_edges.append((station_names[idx], station_names[idx + 1]))
+
+    seen_rework = set()
+    for link in process.rework_links:
+        from_idx = _resolve_station_index(station_names, link.from_step)
+        to_idx = _resolve_station_index(station_names, link.to_step)
+        if from_idx is None:
+            continue
+        if to_idx is None:
+            if re.search(r"\b(?:scrap|reject|discard|removed?)\b", link.to_step, re.IGNORECASE):
+                edge = (station_names[from_idx], "Scrap Exit")
+                if edge not in scrap_edges:
+                    scrap_edges.append(edge)
+            continue
+        if from_idx == to_idx:
+            continue
+        edge = (station_names[from_idx], station_names[to_idx])
+        if edge in seen_rework:
+            continue
+        seen_rework.add(edge)
+        rework_edges.append(edge)
+
+    return {
+        "stations": station_names,
+        "main_edges": main_edges,
+        "rework_edges": rework_edges,
+        "scrap_edges": scrap_edges,
+    }
+
+
+def _build_routing_maps(process: ProcessSpec) -> Tuple[Dict[int, Optional[int]], Dict[int, int]]:
+    station_names = [s.name for s in process.stations]
+    main_next: Dict[int, Optional[int]] = {
+        idx: (idx + 1 if idx + 1 < len(station_names) else None) for idx in range(len(station_names))
+    }
+    rework_to: Dict[int, int] = {}
+
+    for link in process.rework_links:
+        from_idx = _resolve_station_index(station_names, link.from_step)
+        to_idx = _resolve_station_index(station_names, link.to_step)
+        if from_idx is None or to_idx is None or from_idx == to_idx:
+            continue
+        # One fail-route per station in this MVP model.
+        if from_idx not in rework_to:
+            rework_to[from_idx] = to_idx
+
+    return main_next, rework_to
+
+
 def _percentile(values: List[float], p: float) -> float:
     if not values:
         return 0.0
@@ -168,6 +269,7 @@ def _simulate_once(process: ProcessSpec, seed: int) -> _RunOutput:
     n = len(stations)
     horizon = process.horizon_min or 480.0
     interarrival = process.interarrival_min or 1.0
+    main_next, rework_to = _build_routing_maps(process)
 
     busy = [0] * n
     queues: List[Deque[Tuple[int, float]]] = [deque() for _ in range(n)]
@@ -185,6 +287,7 @@ def _simulate_once(process: ProcessSpec, seed: int) -> _RunOutput:
     cycle_times: List[float] = []
 
     entities_entry_time: Dict[int, float] = {}
+    entity_rework_goal: Dict[int, Tuple[int, int]] = {}
     next_entity_id = 0
     current_wip = 0
     wip_at_horizon = 0
@@ -247,6 +350,7 @@ def _simulate_once(process: ProcessSpec, seed: int) -> _RunOutput:
         if not horizon_snapshotted and now > horizon:
             wip_at_horizon = current_wip
             horizon_snapshotted = True
+            break
 
         if event_type == "system_arrival":
             if now > horizon:
@@ -279,13 +383,28 @@ def _simulate_once(process: ProcessSpec, seed: int) -> _RunOutput:
         defect_rate = stations[station_idx].defect_rate
         if defect_rate > 0 and rng.random() < defect_rate:
             defected[station_idx] += 1
-            current_wip -= 1
-            entities_entry_time.pop(entity_id, None)
+            rework_target_idx = rework_to.get(station_idx)
+            if rework_target_idx is not None:
+                # Route failed unit to rework target, then send it back to the
+                # quality gate after one rework operation.
+                entity_rework_goal[entity_id] = (rework_target_idx, station_idx)
+                try_accept_to_station(rework_target_idx, entity_id, now)
+            else:
+                entity_rework_goal.pop(entity_id, None)
+                current_wip -= 1
+                entities_entry_time.pop(entity_id, None)
             record_snapshot(now)
             continue
 
-        if station_idx == n - 1:
+        rework_goal = entity_rework_goal.get(entity_id)
+        if rework_goal is not None and station_idx == rework_goal[0]:
+            next_station_idx = rework_goal[1]
+            entity_rework_goal.pop(entity_id, None)
+        else:
+            next_station_idx = main_next.get(station_idx)
+        if next_station_idx is None:
             entry_t = entities_entry_time.pop(entity_id, now)
+            entity_rework_goal.pop(entity_id, None)
             current_wip -= 1
             if now <= horizon:
                 throughput += 1
@@ -293,11 +412,15 @@ def _simulate_once(process: ProcessSpec, seed: int) -> _RunOutput:
             record_snapshot(now)
             continue
 
-        try_accept_to_station(station_idx + 1, entity_id, now)
+        try_accept_to_station(next_station_idx, entity_id, now)
         record_snapshot(now)
 
     if not horizon_snapshotted:
         wip_at_horizon = current_wip
+
+    # Finalize queue-time integration up to the horizon for all stations.
+    for i in range(n):
+        update_queue_area(i, horizon)
 
     if not snapshots or snapshots[-1][0] < horizon:
         snapshots.append((float(horizon), int(throughput), int(wip_at_horizon)))
@@ -606,6 +729,28 @@ def _estimate_plus_one_server_uplift(process: ProcessSpec, bottleneck_station: s
     return (new_tp, uplift_pct)
 
 
+def _select_bottleneck_station(process: ProcessSpec, metrics: List[StationMetrics]) -> str:
+    if not metrics:
+        return ""
+
+    by_key = {_normalize_station_key(s.name): s for s in process.stations}
+
+    def _effective_cycle_per_job(name: str) -> float:
+        station = by_key.get(_normalize_station_key(name))
+        if station is None:
+            return 1.0
+        cycle = station.process_time_min if station.process_time_min is not None else 1.0
+        servers = max(1, station.servers)
+        return max(0.001, cycle / servers)
+
+    def _score(metric: StationMetrics) -> Tuple[float, float, float, float]:
+        eff_cycle = _effective_cycle_per_job(metric.name)
+        pressure = metric.utilization * eff_cycle
+        return (pressure, metric.utilization, metric.avg_wait_min, eff_cycle)
+
+    return max(metrics, key=_score).name
+
+
 def run_simulation(process: ProcessSpec) -> SimulationSummary:
     replications = max(1, process.replications)
     horizon = process.horizon_min or 480.0
@@ -640,12 +785,7 @@ def run_simulation(process: ProcessSpec) -> SimulationSummary:
             )
         )
 
-    bottleneck_station = ""
-    if aggregated_station_metrics:
-        bottleneck_station = max(
-            aggregated_station_metrics,
-            key=lambda m: (m.utilization, m.avg_wait_min),
-        ).name
+    bottleneck_station = _select_bottleneck_station(process, aggregated_station_metrics)
 
     sampled_per_run = [
         _sample_points_from_snapshots(run.snapshots, horizon=horizon, sample_interval=sample_interval)

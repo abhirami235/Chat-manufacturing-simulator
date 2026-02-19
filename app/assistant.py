@@ -4,13 +4,27 @@ import re
 import statistics
 from typing import Dict, List, Optional, Tuple
 
-from .models import ChatResponse, ParseResult, ProcessSpec, SessionState, SimulationSummary, StationPatch, StationSpec
-from .parser import parse_message
+from .models import (
+    ChatResponse,
+    ParseResult,
+    ProcessSpec,
+    ReworkLink,
+    SessionState,
+    SimulationSummary,
+    StationPatch,
+    StationSpec,
+)
+from .parser import parse_arrival_message, parse_fail_rate_message, parse_horizon_message, parse_message
 from .simulator import run_simulation
 
 
 UNKNOWN_REPLY_PATTERN = re.compile(
-    r"\b(?:don'?t\s+know|do\s+not\s+know|not\s+sure|unknown|no\s+idea|idk|skip|estimate\s+it)\b",
+    r"\b(?:don'?t\s+know|do\s+not\s+know|not\s+sure|unknown|no\s+idea|idk|skip)\b",
+    re.IGNORECASE,
+)
+
+ESTIMATE_REPLY_PATTERN = re.compile(
+    r"\b(?:estimate(?:\s+it)?|use\s+estimate|best\s+guess|use\s+defaults?)\b",
     re.IGNORECASE,
 )
 
@@ -24,9 +38,31 @@ IMPROVEMENT_NO_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+RESET_PROCESS_PATTERN = re.compile(
+    r"\b(?:new process|different process|another process|start over|from scratch|reset|clear all|new line)\b",
+    re.IGNORECASE,
+)
+
+PROCESS_STRUCTURE_HINT_PATTERN = re.compile(
+    r"(?:->|=>|\bprocess stages?\b|\bstages?\s+include\b|\bthen\b|\bnext\b|\bfinally\b|\bfirst\b|\bsecond\b)",
+    re.IGNORECASE,
+)
+
+NUMBERED_STAGE_HINT_PATTERN = re.compile(r"(?:^|\s)\d+\s*[.)]\s*[a-z]", re.IGNORECASE)
+
+DIRECT_TIME_REPLY_PATTERN = re.compile(
+    r"^\s*(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>seconds?|secs?|sec|s|minutes?|mins?|min|m|hours?|hrs?|hr|h)?\s*$",
+    re.IGNORECASE,
+)
+
 DEFAULT_CYCLE_TIME_MIN = 10.0
 DEFAULT_HORIZON_MIN = 8.0 * 60.0
 TARGET_LINE_UTILIZATION = 0.85
+
+FOLLOWUP_STEP_TIME = "STEP_TIME"
+FOLLOWUP_ARRIVAL_RATE = "ARRIVAL_RATE"
+FOLLOWUP_FAIL_RATE = "FAIL_RATE"
+FOLLOWUP_HORIZON = "HORIZON"
 
 
 class ConversationManager:
@@ -55,9 +91,29 @@ class ConversationManager:
         if patch.defect_rate is not None:
             existing.defect_rate = patch.defect_rate
 
+    def _merge_rework_link(self, process: ProcessSpec, link: ReworkLink) -> None:
+        from_name = link.from_step.strip()
+        to_name = link.to_step.strip()
+        from_station = self._find_station_by_name(process, from_name)
+        to_station = self._find_station_by_name(process, to_name)
+        if from_station is not None:
+            from_name = from_station.name
+        if to_station is not None:
+            to_name = to_station.name
+        if not from_name or not to_name:
+            return
+
+        key = (from_name.lower(), to_name.lower())
+        existing = {(r.from_step.strip().lower(), r.to_step.strip().lower()) for r in process.rework_links}
+        if key not in existing:
+            process.rework_links.append(ReworkLink(from_step=from_name, to_step=to_name))
+
     def _merge_parse_result(self, process: ProcessSpec, parsed: ParseResult) -> None:
         for patch in parsed.station_patches:
             self._merge_station_patch(process, patch)
+
+        for link in parsed.rework_links:
+            self._merge_rework_link(process, link)
 
         if parsed.interarrival_min is not None:
             process.interarrival_min = parsed.interarrival_min
@@ -68,8 +124,70 @@ class ConversationManager:
         if parsed.replications is not None:
             process.replications = parsed.replications
 
+    def reset_process_model(self, session: SessionState) -> None:
+        # Reset current model state so a new process description does not
+        # carry forward old stations/config/metrics from prior runs.
+        session.process = ProcessSpec()
+        session.last_simulation = None
+        session.awaiting_improvement_confirmation = False
+        session.pending_state = None
+        session.pending_step_name = None
+        session.pending_quality_step = None
+
+    def _looks_like_process_definition(self, message: str, parsed: ParseResult) -> bool:
+        if not parsed.station_patches:
+            return False
+
+        station_count = len(parsed.station_patches)
+        has_timed_step = any(p.process_time_min is not None for p in parsed.station_patches)
+        has_structure_hint = bool(PROCESS_STRUCTURE_HINT_PATTERN.search(message or ""))
+        has_numbered_hint = bool(NUMBERED_STAGE_HINT_PATTERN.search(message or ""))
+
+        if station_count >= 3:
+            return True
+        if station_count >= 2 and (has_timed_step or has_structure_hint or has_numbered_hint):
+            return True
+        return False
+
+    def _should_reset_for_new_process(
+        self,
+        session: SessionState,
+        message: str,
+        parsed: ParseResult,
+        expected_input: Optional[str],
+    ) -> bool:
+        if not session.process.stations:
+            return False
+
+        if RESET_PROCESS_PATTERN.search(message or ""):
+            return True
+
+        if not self._looks_like_process_definition(message, parsed):
+            return False
+
+        # Once a process is complete, any fresh process-definition message starts a new run.
+        if expected_input is None:
+            return True
+
+        # If we are currently asking for arrival/horizon and user sends a full process
+        # description, treat it as the start of a new run.
+        if expected_input in {FOLLOWUP_ARRIVAL_RATE, FOLLOWUP_HORIZON, FOLLOWUP_FAIL_RATE}:
+            return True
+
+        # If we are asking for times, reset only when new steps are mostly disjoint.
+        if expected_input == FOLLOWUP_STEP_TIME:
+            existing = {s.name.strip().lower() for s in session.process.stations}
+            incoming = {s.name.strip().lower() for s in parsed.station_patches}
+            overlap = existing.intersection(incoming)
+            return len(overlap) < len(incoming)
+
+        return False
+
     def _message_indicates_unknown(self, message: str) -> bool:
         return bool(UNKNOWN_REPLY_PATTERN.search(message or ""))
+
+    def _message_requests_estimate(self, message: str) -> bool:
+        return bool(ESTIMATE_REPLY_PATTERN.search(message or ""))
 
     def _message_confirms_improvement(self, message: str) -> bool:
         return bool(IMPROVEMENT_YES_PATTERN.search(message or ""))
@@ -101,6 +219,15 @@ class ConversationManager:
                 f"Estimated missing cycle time for {names} as {fallback_cycle:.1f} minutes each."
             )
 
+        fail_source = self._next_missing_fail_rate_source(process)
+        if fail_source is not None:
+            station = self._find_station_by_name(process, fail_source)
+            if station is not None:
+                station.defect_rate = 0.05
+                assumptions.append(
+                    f"Estimated fail/rework rate at {station.name} as 5.0%."
+                )
+
         if process.interarrival_min is None:
             process.interarrival_min = self._estimate_interarrival_min(process)
             assumptions.append(
@@ -113,32 +240,99 @@ class ConversationManager:
 
         return assumptions
 
-    def _next_followup_question(self, process: ProcessSpec) -> Optional[str]:
+    def _find_station_by_name(self, process: ProcessSpec, name: str) -> Optional[StationSpec]:
+        key = name.strip().lower()
+        if not key:
+            return None
+
+        for station in process.stations:
+            if station.name.strip().lower() == key:
+                return station
+
+        for station in process.stations:
+            station_key = station.name.strip().lower()
+            if key in station_key or station_key in key:
+                return station
+
+        return None
+
+    def _next_missing_fail_rate_source(self, process: ProcessSpec) -> Optional[str]:
+        for link in process.rework_links:
+            station = self._find_station_by_name(process, link.from_step)
+            if station is None:
+                continue
+            if station.defect_rate <= 0:
+                return station.name
+        return None
+
+    def _next_followup(self, process: ProcessSpec) -> Tuple[Optional[str], Optional[str], Optional[str]]:
         if not process.stations:
             return (
-                "Please share your main process steps in order. "
-                "Example: Cutting -> Welding -> Paint."
+                None,
+                "Please share your main process steps in order. Example: Cutting -> Welding -> Paint.",
+                None,
             )
 
         missing_times = [s.name for s in process.stations if s.process_time_min is None]
         if missing_times:
-            names = ", ".join(missing_times)
+            step_name = missing_times[0]
             return (
-                "How long does one part take at each of these steps: "
-                f"{names}? If you are not sure, just say 'not sure' and I will estimate."
+                FOLLOWUP_STEP_TIME,
+                f"How long does {step_name} take? Example: 1 minute. If you want me to estimate, reply 'estimate'.",
+                step_name,
+            )
+
+        fail_source = self._next_missing_fail_rate_source(process)
+        if fail_source is not None:
+            return (
+                FOLLOWUP_FAIL_RATE,
+                f"What is the fail/rework rate at {fail_source}? Example: 5%. If you want me to estimate, reply 'estimate'.",
+                fail_source,
             )
 
         if process.interarrival_min is None:
             return (
-                "About how often does a new part/order enter your line? "
-                "Example: every 2 minutes or 30 per hour. "
-                "If not sure, say 'not sure'."
+                FOLLOWUP_ARRIVAL_RATE,
+                "About how often does a new part/order enter your line? Example: every 2 minutes or 30 per hour. If you want me to estimate, reply 'estimate'.",
+                None,
             )
 
         if process.horizon_min is None:
-            return "How long should I simulate (for example one 8-hour shift)? If not sure, say 'not sure'."
+            return (
+                FOLLOWUP_HORIZON,
+                "How long should I simulate (for example one 8-hour shift)? If you want me to estimate, reply 'estimate'.",
+                None,
+            )
 
-        return None
+        return (None, None, None)
+
+    def _to_minutes(self, value: float, unit: Optional[str]) -> float:
+        if not unit:
+            return value
+        lower = unit.lower()
+        if lower.startswith("s"):
+            return value / 60.0
+        if lower.startswith("h"):
+            return value * 60.0
+        return value
+
+    def _extract_direct_time_reply_min(self, message: str) -> Optional[float]:
+        text = (message or "").strip()
+        if not text:
+            return None
+
+        # Keep arrival-rate style replies out of time updates.
+        if re.search(r"\b(?:every|per|/)\b", text, re.IGNORECASE):
+            return None
+
+        match = DIRECT_TIME_REPLY_PATTERN.match(text)
+        if not match:
+            return None
+
+        value = float(match.group("value"))
+        if value < 0:
+            return None
+        return self._to_minutes(value, match.group("unit"))
 
     def _process_snapshot(self, process: ProcessSpec) -> str:
         if not process.stations:
@@ -160,7 +354,24 @@ class ConversationManager:
             else "simulation length missing"
         )
 
-        return f"Captured line: {' -> '.join(parts)} | {arrival} | {horizon}"
+        rework = ""
+        if process.rework_links:
+            loop_links = []
+            scrap_links = []
+            for link in process.rework_links:
+                if re.search(r"\b(?:scrap|reject|discard|removed?)\b", link.to_step, re.IGNORECASE):
+                    scrap_links.append(f"{link.from_step} -> Scrap Exit")
+                else:
+                    loop_links.append(f"{link.from_step} -> {link.to_step}")
+            parts_text = []
+            if loop_links:
+                parts_text.append(f"rework loops: {', '.join(loop_links)}")
+            if scrap_links:
+                parts_text.append(f"scrap branches: {', '.join(scrap_links)}")
+            if parts_text:
+                rework = " | " + " | ".join(parts_text)
+
+        return f"Captured line: {' -> '.join(parts)} | {arrival} | {horizon}{rework}"
 
     def _build_improved_process(
         self,
@@ -227,6 +438,11 @@ class ConversationManager:
         if assumptions:
             assumptions_block = "\nAssumptions used:\n" + "\n".join([f"- {a}" for a in assumptions])
 
+        top_actions = summary.improvement_plan[:3] if summary.improvement_plan else summary.recommendations[:3]
+        actions_block = ""
+        if top_actions:
+            actions_block = "\n\nTop ways to improve this process:\n" + "\n".join([f"- {a}" for a in top_actions])
+
         reply = (
             "Simulation complete.\n"
             f"For {horizon_hours:.1f} hours: finished units {summary.throughput_mean:.1f} "
@@ -234,7 +450,8 @@ class ConversationManager:
             f"average cycle time {summary.avg_cycle_time_min:.1f} min, "
             f"end WIP {summary.wip_at_horizon:.1f}.\n"
             f"Main bottleneck: {summary.bottleneck_station}.\n"
-            "A visual simulation chart is shown below (throughput and WIP over time).\n\n"
+            "A visual simulation chart and process diagram are shown below.\n"
+            f"{actions_block}\n\n"
             "Do you want me to generate an improved process simulation as a comparison? Reply 'yes' or 'no'."
             f"{assumptions_block}"
         )
@@ -323,21 +540,75 @@ class ConversationManager:
         if session.awaiting_improvement_confirmation:
             session.awaiting_improvement_confirmation = False
 
-        parsed = parse_message(clean_message)
+        expected_input = session.pending_state
+        parsed = ParseResult()
+        direct_time_reply_min: Optional[float] = None
+        fail_rate_reply: Optional[float] = None
+
+        full_parsed = parse_message(clean_message)
+        if self._should_reset_for_new_process(session, clean_message, full_parsed, expected_input):
+            self.reset_process_model(session)
+            parsed = full_parsed
+        elif expected_input == FOLLOWUP_ARRIVAL_RATE and not RESET_PROCESS_PATTERN.search(clean_message):
+            # In ARRIVAL_RATE state, parse only arrival text so replies like
+            # "every 1 minute" never run station extraction.
+            parsed = parse_arrival_message(clean_message)
+        elif expected_input == FOLLOWUP_STEP_TIME and not RESET_PROCESS_PATTERN.search(clean_message):
+            parsed = ParseResult()
+            direct_time_reply_min = self._extract_direct_time_reply_min(clean_message)
+        elif expected_input == FOLLOWUP_FAIL_RATE and not RESET_PROCESS_PATTERN.search(clean_message):
+            parsed = ParseResult()
+            fail_rate_reply = parse_fail_rate_message(clean_message)
+        elif expected_input == FOLLOWUP_HORIZON and not RESET_PROCESS_PATTERN.search(clean_message):
+            parsed = parse_horizon_message(clean_message)
+        else:
+            parsed = full_parsed
+
         self._merge_parse_result(session.process, parsed)
 
+        if expected_input == FOLLOWUP_STEP_TIME and direct_time_reply_min is not None:
+            target_name = session.pending_step_name
+            target = self._find_station_by_name(session.process, target_name or "")
+            if target is not None:
+                target.process_time_min = direct_time_reply_min
+            else:
+                missing_specs = [s for s in session.process.stations if s.process_time_min is None]
+                if missing_specs:
+                    missing_specs[0].process_time_min = direct_time_reply_min
+
+        if expected_input == FOLLOWUP_FAIL_RATE and fail_rate_reply is not None:
+            target_name = session.pending_quality_step
+            target = self._find_station_by_name(session.process, target_name or "")
+            if target is not None:
+                target.defect_rate = fail_rate_reply
+            else:
+                # Fallback: apply to first unresolved rework source.
+                source_name = self._next_missing_fail_rate_source(session.process)
+                source_station = self._find_station_by_name(session.process, source_name or "")
+                if source_station is not None:
+                    source_station.defect_rate = fail_rate_reply
+
         unknown_reply = self._message_indicates_unknown(clean_message)
+        estimate_reply = self._message_requests_estimate(clean_message)
         assumptions: List[str] = []
 
-        followup = self._next_followup_question(session.process)
-        if followup and unknown_reply and session.process.stations:
+        next_state, followup, next_target = self._next_followup(session.process)
+        if followup and estimate_reply and session.process.stations:
             assumptions = self._apply_defaults_for_missing(session.process)
-            followup = self._next_followup_question(session.process)
+            next_state, followup, next_target = self._next_followup(session.process)
 
         if followup:
+            session.pending_state = next_state
+            session.pending_step_name = next_target if next_state == FOLLOWUP_STEP_TIME else None
+            session.pending_quality_step = next_target if next_state == FOLLOWUP_FAIL_RATE else None
+
             if unknown_reply and not session.process.stations:
                 helper_text = (
                     "I can estimate missing numbers, but I still need at least the process step names first.\n\n"
+                )
+            elif unknown_reply and session.process.stations and not estimate_reply:
+                helper_text = (
+                    "No problem. If you want me to continue with estimated values, reply 'estimate'.\n\n"
                 )
             elif assumptions:
                 helper_text = (
@@ -359,6 +630,10 @@ class ConversationManager:
                 improved_simulation=None,
                 improvement_changes=[],
             )
+
+        session.pending_state = None
+        session.pending_step_name = None
+        session.pending_quality_step = None
 
         summary = run_simulation(session.process)
         summary.assumptions_used = assumptions

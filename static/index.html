@@ -167,6 +167,79 @@
         display: block;
       }
 
+      .process-flow-wrap {
+        background: #fff;
+        border: 1px solid #e1d6bf;
+        border-radius: 8px;
+        padding: 8px;
+        margin-bottom: 8px;
+        overflow-x: auto;
+      }
+
+      .process-flow {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: max-content;
+      }
+
+      .process-node {
+        min-width: 150px;
+        max-width: 210px;
+        background: #f8f2e3;
+        border: 1px solid #d8cfba;
+        border-radius: 8px;
+        padding: 7px;
+      }
+
+      .process-node.bottleneck {
+        background: #fff0e9;
+        border-color: #cc7c54;
+      }
+
+      .process-name {
+        font-size: 0.79rem;
+        font-weight: 700;
+        margin-bottom: 4px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .process-meta {
+        font-size: 0.72rem;
+        color: var(--muted);
+      }
+
+      .process-arrow {
+        font-size: 1rem;
+        color: #9a8f79;
+        line-height: 1;
+        padding: 0 3px;
+      }
+
+      .process-branches {
+        margin-top: 8px;
+        display: grid;
+        gap: 6px;
+      }
+
+      .process-branch-title {
+        font-size: 0.74rem;
+        color: #6a6357;
+        text-transform: uppercase;
+        letter-spacing: 0.02em;
+      }
+
+      .process-branch-item {
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 0.73rem;
+        background: #f1f8f4;
+        border: 1px solid #c8dfd3;
+        border-radius: 7px;
+        padding: 5px 7px;
+      }
+
       .stage-bars {
         display: grid;
         gap: 6px;
@@ -204,6 +277,15 @@
         border-radius: 8px;
         padding: 8px;
         font-size: 0.78rem;
+      }
+
+      .improve-list {
+        background: #fff;
+        border: 1px solid #e1d6bf;
+        border-radius: 8px;
+        padding: 8px;
+        font-size: 0.78rem;
+        white-space: pre-wrap;
       }
 
       .compare-strip {
@@ -287,6 +369,11 @@
 
         .stage-row {
           grid-template-columns: 110px 1fr 40px;
+        }
+
+        .process-node {
+          min-width: 125px;
+          max-width: 165px;
         }
       }
 
@@ -484,7 +571,143 @@
         return container;
       };
 
-      const createSimulationPanel = (sim, title) => {
+      const normalizeStepKey = (value) =>
+        String(value || "")
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+
+      const resolveStationIndex = (stations, name) => {
+        const target = normalizeStepKey(name);
+        if (!target) return null;
+
+        for (let i = 0; i < stations.length; i += 1) {
+          const key = normalizeStepKey(stations[i].name);
+          if (key === target) return i;
+        }
+
+        for (let i = 0; i < stations.length; i += 1) {
+          const key = normalizeStepKey(stations[i].name);
+          if (!key) continue;
+          if (key.includes(target) || target.includes(key)) return i;
+        }
+
+        return null;
+      };
+
+      const createProcessDiagram = (process, bottleneckName) => {
+        if (!process || !process.stations || !process.stations.length) {
+          return null;
+        }
+
+        const wrap = document.createElement("div");
+        wrap.className = "process-flow-wrap";
+
+        const heading = document.createElement("div");
+        heading.className = "chart-title";
+        heading.textContent = "Process Diagram";
+        wrap.appendChild(heading);
+
+        const flow = document.createElement("div");
+        flow.className = "process-flow";
+
+        process.stations.forEach((s, idx) => {
+          const node = document.createElement("div");
+          node.className = "process-node";
+          if (bottleneckName && s.name === bottleneckName) {
+            node.classList.add("bottleneck");
+          }
+
+          const name = document.createElement("div");
+          name.className = "process-name";
+          name.textContent = s.name;
+
+          const meta = document.createElement("div");
+          meta.className = "process-meta";
+          const ct = s.process_time_min !== null && s.process_time_min !== undefined ? `${fmt(s.process_time_min)} min` : "n/a";
+          meta.textContent = `CT ${ct} | Machines ${s.servers}`;
+
+          node.appendChild(name);
+          node.appendChild(meta);
+          flow.appendChild(node);
+
+          if (idx < process.stations.length - 1) {
+            const arrow = document.createElement("div");
+            arrow.className = "process-arrow";
+            arrow.textContent = "→";
+            flow.appendChild(arrow);
+          }
+        });
+
+        wrap.appendChild(flow);
+
+        const links = process.rework_links || [];
+        if (links.length) {
+          const seen = new Set();
+          const branchLines = [];
+
+          links.forEach((link) => {
+            const fromName = link.from_step || "";
+            const toName = link.to_step || "";
+            const fromIdx = resolveStationIndex(process.stations, fromName);
+            const toIdx = resolveStationIndex(process.stations, toName);
+            if (fromIdx === null) return;
+
+            const isScrap = /\b(scrap|reject|discard|removed?)\b/i.test(toName) || toIdx === null;
+            let line = "";
+            if (isScrap) {
+              line = `${process.stations[fromIdx].name} --fail--> Scrap Exit`;
+            } else if (toIdx < fromIdx) {
+              line = `${process.stations[fromIdx].name} --fail--> ${process.stations[toIdx].name} --rework--> ${process.stations[fromIdx].name}`;
+            } else {
+              line = `${process.stations[fromIdx].name} --fail--> ${process.stations[toIdx].name}`;
+            }
+
+            if (!seen.has(line)) {
+              seen.add(line);
+              branchLines.push(line);
+            }
+          });
+
+          if (branchLines.length) {
+            const branches = document.createElement("div");
+            branches.className = "process-branches";
+
+            const branchTitle = document.createElement("div");
+            branchTitle.className = "process-branch-title";
+            branchTitle.textContent = "Decision / Branch Routing";
+            branches.appendChild(branchTitle);
+
+            branchLines.forEach((line) => {
+              const item = document.createElement("div");
+              item.className = "process-branch-item";
+              item.textContent = line;
+              branches.appendChild(item);
+            });
+
+            wrap.appendChild(branches);
+          }
+        }
+
+        return wrap;
+      };
+
+      const createImprovementPanel = (sim) => {
+        if (!sim || !sim.improvement_plan || !sim.improvement_plan.length) {
+          return null;
+        }
+        const box = document.createElement("div");
+        box.className = "improve-list";
+        box.textContent = [
+          "Ways to improve this process:",
+          ...sim.improvement_plan.map((x) => `- ${x}`)
+        ].join("\n");
+        return box;
+      };
+
+      const createSimulationPanel = (sim, title, process = null) => {
         const panel = document.createElement("div");
         panel.className = "viz-panel";
 
@@ -492,6 +715,11 @@
         panelTitle.className = "viz-title";
         panelTitle.textContent = title;
         panel.appendChild(panelTitle);
+
+        const diagram = createProcessDiagram(process, sim.bottleneck_station);
+        if (diagram) {
+          panel.appendChild(diagram);
+        }
 
         const kpis = document.createElement("div");
         kpis.className = "kpi-grid";
@@ -532,6 +760,11 @@
         panel.appendChild(stageTitle);
 
         panel.appendChild(createStageBars(sim.station_metrics || []));
+
+        const improvementPanel = createImprovementPanel(sim);
+        if (improvementPanel) {
+          panel.appendChild(improvementPanel);
+        }
 
         return panel;
       };
@@ -589,13 +822,25 @@
           const stack = document.createElement("div");
           stack.className = "viz-stack";
 
-          stack.appendChild(createSimulationPanel(payload.simulation, payload.improved_simulation ? "Baseline Simulation" : "Simulation Output"));
+          stack.appendChild(
+            createSimulationPanel(
+              payload.simulation,
+              payload.improved_simulation ? "Baseline Simulation" : "Simulation Output",
+              payload.improved_simulation ? null : payload.process
+            )
+          );
 
           if (payload.improved_simulation) {
             stack.appendChild(createComparisonStrip(payload.simulation, payload.improved_simulation));
             const changes = createChangesBox(payload.improvement_changes || []);
             if (changes) stack.appendChild(changes);
-            stack.appendChild(createSimulationPanel(payload.improved_simulation, "Improved Process Simulation"));
+            stack.appendChild(
+              createSimulationPanel(
+                payload.improved_simulation,
+                "Improved Process Simulation",
+                payload.process
+              )
+            );
           }
 
           div.appendChild(stack);
@@ -638,6 +883,7 @@
             simulation: data.simulation,
             improved_simulation: data.improved_simulation,
             improvement_changes: data.improvement_changes,
+            process: data.extracted_process,
           });
         } catch (err) {
           addBubble(`Error: ${err.message}`, "bot");

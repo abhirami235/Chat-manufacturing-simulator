@@ -13,13 +13,6 @@ class StationSpec(BaseModel):
     defect_rate: float = 0.0
 
 
-class ProcessSpec(BaseModel):
-    stations: List[StationSpec] = Field(default_factory=list)
-    interarrival_min: Optional[float] = None
-    horizon_min: Optional[float] = None
-    replications: int = 30
-
-
 class StationPatch(BaseModel):
     name: str
     process_time_min: Optional[float] = None
@@ -28,8 +21,51 @@ class StationPatch(BaseModel):
     defect_rate: Optional[float] = None
 
 
+class ReworkLink(BaseModel):
+    from_step: str
+    to_step: str
+
+
+class ProcessEdge(BaseModel):
+    from_step: str
+    to_step: str
+    edge_type: str
+    condition: Optional[str] = None
+    probability: Optional[float] = None
+
+
+class ProcessDecision(BaseModel):
+    at_step: str
+    fail_to: str
+    fail_probability: Optional[float] = None
+    pass_to: Optional[str] = None
+
+
+class ProcessGraphConfig(BaseModel):
+    interarrival_min: Optional[float] = None
+    horizon_min: Optional[float] = None
+    replications: Optional[int] = None
+
+
+class ProcessGraph(BaseModel):
+    steps: List[str] = Field(default_factory=list)
+    edges: List[ProcessEdge] = Field(default_factory=list)
+    decisions: List[ProcessDecision] = Field(default_factory=list)
+    config: ProcessGraphConfig = Field(default_factory=ProcessGraphConfig)
+
+
+class ProcessSpec(BaseModel):
+    stations: List[StationSpec] = Field(default_factory=list)
+    rework_links: List[ReworkLink] = Field(default_factory=list)
+    interarrival_min: Optional[float] = None
+    horizon_min: Optional[float] = None
+    replications: int = 30
+
+
 class ParseResult(BaseModel):
     station_patches: List[StationPatch] = Field(default_factory=list)
+    rework_links: List[ReworkLink] = Field(default_factory=list)
+    process_graph: Optional[ProcessGraph] = None
     interarrival_min: Optional[float] = None
     horizon_min: Optional[float] = None
     replications: Optional[int] = None
@@ -98,3 +134,6 @@ class SessionState(BaseModel):
     messages: List[Dict[str, str]] = Field(default_factory=list)
     awaiting_improvement_confirmation: bool = False
     last_simulation: Optional[SimulationSummary] = None
+    pending_state: Optional[str] = None
+    pending_step_name: Optional[str] = None
+    pending_quality_step: Optional[str] = None
